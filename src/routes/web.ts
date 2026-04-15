@@ -99,11 +99,26 @@ function fmtPriceBand(low: number | null, high: number | null, currency: string 
   return `${cur}${low.toFixed(2)}–${high.toFixed(2)}`;
 }
 
-function deriveStatus(listingDate: string | null): "offering" | "listed" | "—" {
-  if (!listingDate) return "—";
-  const d = new Date(listingDate).getTime();
-  if (isNaN(d)) return "—";
-  return d < Date.now() ? "listed" : "offering";
+type DerivedStatus = "upcoming" | "offering" | "offered" | "listed" | "—";
+
+// HKEX timelines are local to Hong Kong (UTC+8). Compare as HKT YYYY-MM-DD
+// strings so day-boundary transitions happen at HKT midnight, not UTC midnight.
+function deriveStatus(
+  offerStart: string | null,
+  offerEnd: string | null,
+  listingDate: string | null,
+): DerivedStatus {
+  const today = new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
+  const os = offerStart ? offerStart.slice(0, 10) : null;
+  const oe = offerEnd ? offerEnd.slice(0, 10) : null;
+  const ld = listingDate ? listingDate.slice(0, 10) : null;
+
+  if (ld && today >= ld) return "listed";
+  if (oe && today > oe) return "offered";
+  if (os && today < os) return "upcoming";
+  if (os || oe) return "offering";
+  if (ld) return "offering";
+  return "—";
 }
 
 function fmtDate(d: string | null): string {
@@ -208,7 +223,9 @@ const LIST_CSS = `
   .industry,.sponsor{font-size:13px;color:var(--ink-2)}
   .pill{display:inline-flex;align-items:center;gap:6px;font-size:11px;padding:4px 10px;border-radius:999px;font-weight:500;letter-spacing:.02em}
   .pill::before{content:"";width:5px;height:5px;border-radius:50%;background:currentColor}
+  .pill.upcoming{color:#1e40af;background:rgba(30,64,175,.08)}
   .pill.offering{color:var(--accent);background:rgba(194,65,12,.08)}
+  .pill.offered{color:#92400e;background:rgba(180,83,9,.1)}
   .pill.listed{color:var(--good);background:rgba(21,128,61,.08)}
   .pill.dash{color:var(--mute);background:rgba(138,138,143,.1)}
   .arrow{display:inline-block;color:var(--mute);transition:all .2s ease;font-family:"Instrument Serif",serif;font-size:22px}
@@ -229,6 +246,8 @@ interface ListRow {
   company_name_tc: string | null;
   industry: string | null;
   listing_date: string | null;
+  offer_start: string | null;
+  offer_end: string | null;
   price_low: number | null;
   price_high: number | null;
   currency: string | null;
@@ -245,6 +264,8 @@ webRoutes.get("/", async (c) => {
       NULL AS company_name_tc,
       p.industry,
       p.listing_date,
+      p.offer_start,
+      p.offer_end,
       p.price_low,
       p.price_high,
       p.currency
@@ -263,8 +284,8 @@ webRoutes.get("/", async (c) => {
   const rowsHtml = list.length
     ? list
         .map((r, i) => {
-          const status = deriveStatus(r.listing_date);
-          const pillClass = status === "offering" ? "offering" : status === "listed" ? "listed" : "dash";
+          const status = deriveStatus(r.offer_start, r.offer_end, r.listing_date);
+          const pillClass = status === "—" ? "dash" : status;
           const tcSub = r.company_name_tc && r.company_name_tc !== r.company_name ? r.company_name_tc : "";
           return `
         <tr onclick="location.href='/co/${esc(tokens[i])}'">
@@ -433,17 +454,6 @@ interface CornerstoneItem {
   unit?: string;
 }
 
-interface MarketCapRange {
-  low: number | null;
-  high: number | null;
-  currency?: string | null;
-  unit?: string | null;
-}
-
-interface OfferingJSON {
-  market_cap_range?: MarketCapRange;
-  [k: string]: unknown;
-}
 type SponsorEntry = string | { name?: string };
 interface SponsorsJSON {
   sponsors?: SponsorEntry[];
@@ -605,7 +615,7 @@ webRoutes.get("/co/:token", async (c) => {
   const parts = name.split(" ");
   const last = parts.length > 1 ? parts.pop() : "";
   const first = parts.join(" ");
-  const status = deriveStatus(row.listing_date);
+  const status = deriveStatus(row.offer_start, row.offer_end, row.listing_date);
 
   const body = `
 <section class="detail">
